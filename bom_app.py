@@ -4,19 +4,167 @@ import pandas as pd
 import re
 import os
 import io
+from datetime import datetime
+from openpyxl import Workbook
+from openpyxl.styles import Font, Alignment, Border, Side, PatternFill
+from openpyxl.utils import get_column_letter
 
 # 1. 페이지 설정 및 버전 정의
-APP_VERSION = "V 1.6.6"
+APP_VERSION = "V 1.6.7"
 LAST_UPDATE = "2026.12.09"
 
 st.set_page_config(page_title=f"SMC OPB BOM 시스템 {APP_VERSION}", layout="wide")
 
 def show_updates():
     st.info(f"""
-    **🚀 {APP_VERSION} 엑셀 변환 및 다운로드 기능 추가 ({LAST_UPDATE})**
-- **엑셀(.xlsx) 다운로드 지원**: 추출된 중요 사양 및 자재 명세를 엑셀 파일로 즉시 다운로드 가능 (추후 성적서 양식 연동 대비)
-- **핵심 주의사항 및 DISABLE OPB 추출 유지**: 기존 V 1.6.5의 모든 감지 및 정밀 추출 로직 보존
+    **🚀 {APP_VERSION} 단일 시트 체크시트(엑셀) 양식 적용 ({LAST_UPDATE})**
+- **체크시트 단일 시트 출력**: 상단 결재란, 중요 사양 확인표(확인/판정 칸 포함), 주요 자재 체크리스트를 1개 시트에 통합 생성
+- **핵심 주의사항 및 DISABLE OPB 추출 유지**: 기존 V 1.6.6의 모든 감지 및 정밀 추출 로직 보존
     """)
+
+def build_checksheet_excel(project, unit, summary_rows, df_core_parts):
+    wb = Workbook()
+    ws = wb.active
+    ws.title = "OPB_사양체크시트"
+
+    # 스타일 정의
+    font_title = Font(name="맑은 고딕", size=16, bold=True)
+    font_sec = Font(name="맑은 고딕", size=11, bold=True)
+    font_th = Font(name="맑은 고딕", size=10, bold=True, color="FFFFFF")
+    font_td = Font(name="맑은 고딕", size=10)
+    font_td_bold = Font(name="맑은 고딕", size=10, bold=True)
+
+    fill_header = PatternFill(start_color="1F4E78", end_color="1F4E78", fill_type="solid")
+    fill_sub = PatternFill(start_color="D9E1F2", end_color="D9E1F2", fill_type="solid")
+    fill_warn = PatternFill(start_color="FCE4D6", end_color="FCE4D6", fill_type="solid")
+
+    thin = Side(style="thin", color="808080")
+    border_all = Border(left=thin, right=thin, top=thin, bottom=thin)
+
+    align_center = Alignment(horizontal="center", vertical="center", wrap_text=True)
+    align_left = Alignment(horizontal="left", vertical="center", wrap_text=True)
+
+    # 1. 타이틀 및 결재란 (1~3행)
+    ws.merge_cells("A1:D2")
+    ws["A1"] = "OPB 생산 사양 및 품질 체크시트"
+    ws["A1"].font = font_title
+    ws["A1"].alignment = align_center
+
+    ws["E1"] = "작성"
+    ws["F1"] = "검토"
+    ws["G1"] = "승인"
+    for col_idx in range(5, 8):
+        c1 = ws.cell(row=1, column=col_idx)
+        c2 = ws.cell(row=2, column=col_idx)
+        c1.font = font_td_bold
+        c1.fill = fill_sub
+        c1.alignment = align_center
+        c1.border = border_all
+        c2.border = border_all
+
+    ws.row_dimensions[1].height = 22
+    ws.row_dimensions[2].height = 32
+
+    # 2. 기본 정보 바 (4~5행)
+    today_str = datetime.now().strftime("%Y-%m-%d")
+    info_grid = [
+        ("공사명", project, "호기번호", unit),
+        ("작성일자", today_str, "검사자", "")
+    ]
+    for idx, (k1, v1, k2, v2) in enumerate(info_grid, start=4):
+        ws.row_dimensions[idx].height = 22
+        ws.cell(row=idx, column=1, value=k1).font = font_td_bold
+        ws.cell(row=idx, column=1).fill = fill_sub
+        ws.cell(row=idx, column=1).alignment = align_center
+
+        ws.merge_cells(start_row=idx, start_column=2, end_row=idx, end_column=4)
+        ws.cell(row=idx, column=2, value=v1).font = font_td
+        ws.cell(row=idx, column=2).alignment = align_left
+
+        ws.cell(row=idx, column=5, value=k2).font = font_td_bold
+        ws.cell(row=idx, column=5).fill = fill_sub
+        ws.cell(row=idx, column=5).alignment = align_center
+
+        ws.merge_cells(start_row=idx, start_column=6, end_row=idx, end_column=7)
+        ws.cell(row=idx, column=6, value=v2).font = font_td
+        ws.cell(row=idx, column=6).alignment = align_center
+
+        for c in range(1, 8):
+            ws.cell(row=idx, column=c).border = border_all
+
+    # 3. 섹션 1: 중요 사양 및 주의사항 체크리스트
+    cur_row = 7
+    ws.cell(row=cur_row, column=1, value="1. 중요 사양 및 생산 주의사항 확인").font = font_sec
+    cur_row += 1
+
+    headers_sec1 = ["No", "구분", "검사항목", "BOM 기준 사양", "확인", "판정", "비고 / 특이사항"]
+    ws.row_dimensions[cur_row].height = 24
+    for col_idx, h in enumerate(headers_sec1, start=1):
+        cell = ws.cell(row=cur_row, column=col_idx, value=h)
+        cell.font = font_th
+        cell.fill = fill_header
+        cell.alignment = align_center
+        cell.border = border_all
+    cur_row += 1
+
+    for i, item in enumerate(summary_rows, start=1):
+        ws.row_dimensions[cur_row].height = 22
+        val_str = str(item["추출값"])
+        is_warn = (item["구분"] == "주의사항" and val_str not in ["해당 없음", "미적용"])
+
+        row_vals = [i, item["구분"], item["항목"], val_str, "□", "OK / NG", ""]
+        for col_idx, val in enumerate(row_vals, start=1):
+            cell = ws.cell(row=cur_row, column=col_idx, value=val)
+            cell.font = font_td_bold if (is_warn and col_idx in [3, 4]) else font_td
+            cell.alignment = align_left if col_idx in [3, 4, 7] else align_center
+            cell.border = border_all
+            if is_warn and col_idx in [2, 3, 4]:
+                cell.fill = fill_warn
+        cur_row += 1
+
+    # 4. 섹션 2: 주요 자재 투입 체크리스트
+    cur_row += 1
+    ws.cell(row=cur_row, column=1, value="2. 주요 자재 투입 확인 (핵심 품목)").font = font_sec
+    cur_row += 1
+
+    if not df_core_parts.empty:
+        # 최대 6개 컬럼까지 깔끔하게 배치 + 마지막 7열은 '실물확인'
+        core_cols = list(df_core_parts.columns)[:6]
+        headers_sec2 = core_cols + ["실물확인"]
+        ws.row_dimensions[cur_row].height = 24
+        for col_idx, h in enumerate(headers_sec2, start=1):
+            cell = ws.cell(row=cur_row, column=col_idx, value=h)
+            cell.font = font_th
+            cell.fill = fill_header
+            cell.alignment = align_center
+            cell.border = border_all
+        cur_row += 1
+
+        for _, r in df_core_parts.iterrows():
+            ws.row_dimensions[cur_row].height = 22
+            vals = [str(r[c]) if pd.notna(r[c]) else "" for c in core_cols] + ["□"]
+            for col_idx, val in enumerate(vals, start=1):
+                cell = ws.cell(row=cur_row, column=col_idx, value=val)
+                cell.font = font_td
+                cell.alignment = align_center if col_idx in [1, len(vals)] else align_left
+                cell.border = border_all
+            cur_row += 1
+
+    # 열 너비 및 인쇄 설정 (A4 가로 맞춤)
+    col_widths = {1: 8, 2: 15, 3: 24, 4: 38, 5: 10, 6: 12, 7: 22}
+    for col_idx, width in col_widths.items():
+        ws.column_dimensions[get_column_letter(col_idx)].width = width
+
+    ws.page_setup.orientation = ws.ORIENTATION_PORTRAIT
+    ws.page_setup.paperSize = ws.PAPERSIZE_A4
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.page_setup.fitToWidth = 1
+    ws.page_setup.fitToHeight = 0
+
+    buf = io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
 
 if os.path.exists("logo.png"):
     st.image("logo.png", width=150)
@@ -61,7 +209,7 @@ if uploaded_file:
 
         # 🔍 DISABLE OPB 이미지 기반 사양 정밀 추출
         dis_info_list = []
-        dis_raw_dict = {}  # 엑셀 출력용 딕셔너리
+        dis_raw_dict = {}
         dis_block = df[df.astype(str).apply(lambda x: x.str.contains('DISABLE OPB|E281A', case=False, na=False)).any(axis=1)]
         
         if not dis_block.empty:
@@ -96,13 +244,11 @@ if uploaded_file:
                 dis_raw_dict["DISABLE_가공옵션"] = "하부 면취가공 할 것 (C0.5)"
 
         # 3. 데이터 정밀 추출 로직
-        # (1) A2000 층수 정보
         total_floors_display = "미확인"
         a2000_area = re.search(r"A2000.*?TOTAL\s*FLOOR(.*?)(?=FRONT\s*STOP\s*FLOOR|HX\s*1000|C2620|$)", all_text, re.DOTALL | re.IGNORECASE)
         if a2000_area:
             total_floors_display = "TOTAL FLOOR " + re.sub(r'\s+', ' ', a2000_area.group(1).strip()).strip()
 
-        # (2) MATERIAL 재질 정보
         material_info = "정보 없음"
         material_clean = "정보 없음"
         for line in all_text.split('\n'):
@@ -113,7 +259,6 @@ if uploaded_file:
                     material_info = f"* MATERIAL : {material_clean}"
                     break
 
-        # (3) PCB 옵션 및 에어컨 적용 여부
         pcb_option = "정보 없음"
         pcb_row = df[df.astype(str).apply(lambda x: x.str.contains('E280A16')).any(axis=1)]
         if not pcb_row.empty:
@@ -124,7 +269,6 @@ if uploaded_file:
         aircon = "✅ 적용" if any(k in all_text.upper() for k in ["AIR-CON", "에어컨"]) else "❌ 미적용"
         skip_sw = "✅ 적용" if any(k in all_text.upper() for k in ["SKIP S/W", "오너스킵"]) else "❌ 미적용"
 
-        # 추가 세부 변수 추출 (엑셀 및 화면 공용)
         parking_check = re.search(r"기준층\s*버튼\s*PARKING\s*SW\s*적용\s*\(([^)]+)\)", all_text)
         parking_val = parking_check.group(1) if (parking_check and parking_check.group(1) != "미적용") else "미적용"
         
@@ -155,11 +299,9 @@ if uploaded_file:
         df_core_parts = df[target_mask]
 
         # =====================================================================
-        # 📥 [엑셀 변환 데이터 구성] 추후 성적서 양식 지정 시 이 부분을 확장/수정합니다.
+        # 📋 [체크시트 항목 구성] 추후 성적서 사양 전달 시 이 리스트를 확장합니다.
         # =====================================================================
         summary_rows = [
-            {"구분": "기본정보", "항목": "공사명", "추출값": project},
-            {"구분": "기본정보", "항목": "호기번호", "추출값": unit},
             {"구분": "주의사항", "항목": "제작 지침 (도면)", "추출값": " / ".join(dwg_instructions) if dwg_instructions else "해당 없음"},
             {"구분": "주의사항", "항목": "기준층 PARKING SW", "추출값": parking_val},
             {"구분": "주의사항", "항목": "장애자 마크 삭제", "추출값": handicap_del},
@@ -178,47 +320,31 @@ if uploaded_file:
             {"구분": "전장/옵션", "항목": "오너스킵 적용", "추출값": "적용" if "✅" in skip_sw else "미적용"},
         ]
 
-        # DISABLE OPB 사양이 있으면 엑셀 요약표에도 자동 추가
         if dis_raw_dict:
             for k, v in dis_raw_dict.items():
                 summary_rows.append({"구분": "DISABLE OPB", "항목": k.replace("DISABLE_", ""), "추출값": v})
 
-        df_summary = pd.DataFrame(summary_rows)
+        excel_bytes = build_checksheet_excel(project, unit, summary_rows, df_core_parts)
 
-        # 메모리에 엑셀 파일 생성
-        excel_buffer = io.BytesIO()
-        with pd.ExcelWriter(excel_buffer, engine="openpyxl") as writer:
-            df_summary.to_excel(writer, sheet_name="1_중요사양_요약", index=False)
-            df_core_parts.to_excel(writer, sheet_name="2_주요자재_명세", index=False)
-            df.to_excel(writer, sheet_name="3_전체자재_리스트", index=False)
-
-            # 기본 열 너비 자동 조정
-            for sheet_name in writer.sheets:
-                ws = writer.sheets[sheet_name]
-                for col in ws.columns:
-                    max_len = max((len(str(cell.value)) for cell in col if cell.value is not None), default=10)
-                    ws.column_dimensions[col[0].column_letter].width = min(max_len * 1.4 + 4, 60)
-
-        # 파일명 특수문자 제거 후 구성
         safe_project = re.sub(r'[\\/*?:"<>|]', "", project).strip()
         safe_unit = re.sub(r'[\\/*?:"<>|]', "", unit).strip()
-        excel_filename = f"OPB_사양확인_{safe_project}_{safe_unit}.xlsx"
+        excel_filename = f"OPB_체크시트_{safe_project}_{safe_unit}.xlsx"
 
         # 상단 헤더 + 엑셀 다운로드 버튼 배치
         head_col1, head_col2 = st.columns([3, 1])
         with head_col1:
             st.header(f"📊 {project} ({unit})")
         with head_col2:
-            st.write("")  # 세로 높이 맞춤
+            st.write("")
             st.download_button(
-                label="📥 중요사양 엑셀 다운로드 (.xlsx)",
-                data=excel_buffer.getvalue(),
+                label="📋 체크시트 엑셀 다운로드 (.xlsx)",
+                data=excel_bytes,
                 file_name=excel_filename,
                 mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 use_container_width=True
             )
 
-        # 4. 화면 출력 (주의사항 - 장애자 마크 삭제 로직 반영)
+        # 4. 화면 출력
         st.subheader("⚠️ 생산 핵심 주의사항")
         c_w1, c_w2 = st.columns(2)
         with c_w1:
@@ -239,7 +365,6 @@ if uploaded_file:
 
         st.divider()
 
-        # 핵심 사양 요약
         m_c1, m_c2, m_c3 = st.columns([2, 1, 1]) 
         with m_c1: 
             st.markdown(f"**🏢 전체 층수 정보 (TOTAL FLOOR)**")
@@ -251,7 +376,6 @@ if uploaded_file:
 
         st.divider()
 
-        # 상세 제작 사양
         r1_c1, r1_c2, r1_c3, r1_c4 = st.columns(4)
         with r1_c1:
             st.info(f"✨ **OPB 타입**\n\n{opb_type}")
@@ -262,7 +386,6 @@ if uploaded_file:
         with r1_c4: 
             st.info(f"📄 **도면 번호**\n\n{sw_d_val}")
 
-        # PCB/에어컨 대시보드
         r2_c1, r2_c2, r2_c3, r2_c4 = st.columns(4)
         with r2_c1:
             st.info(f"📟 **인디케이터**\n\n{indicator_val}")
@@ -275,7 +398,6 @@ if uploaded_file:
 
         st.divider()
 
-        # ♿ DISABLE OPB 상세 사양
         st.subheader("♿ DISABLE OPB 상세 사양")
         if dis_info_list:
             d_col1, d_col2 = st.columns(2)
@@ -289,10 +411,8 @@ if uploaded_file:
         
         st.divider()
 
-        # 주요 자재 투입 명세
         st.subheader("🔘 주요 자재 투입 명세 (핵심)")
         st.table(df_core_parts)
 
-        # 전체 자재 리스트
         st.subheader("📦 전체 자재 리스트")
         st.dataframe(df, use_container_width=True, hide_index=True)
